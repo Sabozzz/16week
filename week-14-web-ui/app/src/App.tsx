@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActionForm } from "./components/ActionForm";
-import { EXPLORER, TOKEN_MINT, TOKEN_SYMBOL } from "./config";
+import { Gifts } from "./components/Gifts";
+import { Governance } from "./components/Governance";
+import { VaultArt } from "./components/VaultArt";
+import { EXPLORER, PROGRAM_ID, TOKEN_MINT, TOKEN_SYMBOL } from "./config";
 import { formatAmount } from "./lib/amount";
 import { describeError } from "./lib/errors";
+import { secretFromHash } from "./lib/gift";
 import { loadCardHistory, type CardHistoryEntry } from "./lib/history";
 import { previewDeposit, previewShares, previewWithdraw } from "./lib/math";
 import {
@@ -38,6 +42,9 @@ type Status = { kind: "ok" | "error"; text: string; sig?: string } | null;
 const short = (key: string) => `${key.slice(0, 4)}…${key.slice(-4)}`;
 
 export default function App() {
+  // Ключ подарка, если сайт открыт по ссылке вида #gift=…
+  const [incomingGift, setIncomingGift] = useState(() => secretFromHash(window.location.hash));
+  const [tab, setTab] = useState<"vault" | "vote" | "gift">(incomingGift ? "gift" : "vault");
   const [wallet, setWallet] = useState<BrowserWallet | null>(null);
   const [vault, setVault] = useState<VaultView | null | undefined>(undefined); // undefined = грузим
   const [user, setUser] = useState<UserView | null>(null);
@@ -130,6 +137,23 @@ export default function App() {
     };
   }, []);
 
+  // Ссылку на подарок открыли в уже загруженной вкладке: страница при этом не перезагружается
+  useEffect(() => {
+    const onHash = () => {
+      const secret = secretFromHash(window.location.hash);
+      if (!secret) return;
+      setIncomingGift(secret);
+      setTab("gift");
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  function closeIncomingGift() {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setIncomingGift(null);
+  }
+
   async function connect(kind: "injected" | "dev") {
     userChoseWallet.current = true;
     setStatus(null);
@@ -177,14 +201,28 @@ export default function App() {
   const isAdmin = !!wallet && !!vault && wallet.publicKey.equals(vault.admin);
 
   return (
-    <div className="page">
-      <header>
-        <div>
-          <h1>Simple Vault</h1>
-          <p className="muted">
-            Учебный vault на Solana <span className="badge">devnet</span>
-          </p>
+    <>
+      <header className="topbar">
+        <div className="brand">
+          <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="#7a5ff0" />
+            <circle cx="16" cy="16" r="8.5" fill="none" stroke="#fff" strokeWidth="2.5" />
+            <path d="M16 11v10M11 16h10" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+          </svg>
+          <span>Simple Vault</span>
+          <span className="badge">devnet</span>
         </div>
+        <nav className="tabs" aria-label="Разделы">
+          <button className="tab" aria-current={tab === "vault" ? "page" : undefined} onClick={() => setTab("vault")}>
+            Vault
+          </button>
+          <button className="tab" aria-current={tab === "vote" ? "page" : undefined} onClick={() => setTab("vote")}>
+            Голосование
+          </button>
+          <button className="tab" aria-current={tab === "gift" ? "page" : undefined} onClick={() => setTab("gift")}>
+            Подарки
+          </button>
+        </nav>
         <div className="wallet">
           {wallet ? (
             <>
@@ -212,6 +250,43 @@ export default function App() {
         </div>
       </header>
 
+      {tab === "vault" && (
+        <section className="hero">
+          <div className="hero-in">
+            <div>
+              <h1>Общий сейф, где у каждого своя доля</h1>
+              <p className="lead">
+                Внесите токены, получите shares и заберите деньги обратно, когда захотите. Правила выполняет программа в
+                сети Solana.
+              </p>
+              {!wallet && (
+                <button className="light" onClick={() => connect("injected")}>
+                  Подключить Phantom
+                </button>
+              )}
+              {vault && (
+                <dl className="hero-stats">
+                  <div>
+                    <dt>Всего в vault</dt>
+                    <dd>{tokenFmt(vault.totalTokens)}</dd>
+                  </div>
+                  <div>
+                    <dt>{vault.inMarket ? "Цена 1 share до выхода в рынок" : "Цена 1 share"}</dt>
+                    <dd>
+                      {vault.totalShares === 0n
+                        ? `1 ${TOKEN_SYMBOL}`
+                        : tokenFmt(previewWithdraw(10n ** BigInt(SHARE_DECIMALS), vault.totalTokens, vault.totalShares))}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+            <VaultArt />
+          </div>
+        </section>
+      )}
+
+      <main className="page">
       {status && (
         <div className={`status ${status.kind}`} role="status">
           {status.text}{" "}
@@ -224,121 +299,56 @@ export default function App() {
       )}
       {loadError && <div className="status error">Не удалось загрузить данные: {loadError}</div>}
 
-      <section className="card">
-        <h2>Vault</h2>
-        {vault === undefined && <p className="muted">Загружаем…</p>}
-        {vault === null && (
-          <p>
-            Vault для токена <code>{short(TOKEN_MINT.toBase58())}</code> ещё не создан. Админ: в корне проекта
-            выполните <code>yarn setup-demo</code>.
-          </p>
-        )}
-        {vault && (
-          <>
-            <dl className="stats">
-              <div>
-                <dt>Всего в vault</dt>
-                <dd>{tokenFmt(vault.totalTokens)}</dd>
-              </div>
-              <div>
-                <dt>Выпущено shares</dt>
-                <dd>{shareFmt(vault.totalShares)}</dd>
-              </div>
-              <div>
-                <dt>{vault.inMarket ? "Цена 1 share до выхода в рынок" : "Цена 1 share"}</dt>
-                <dd>
-                  {vault.totalShares === 0n
-                    ? `1 ${TOKEN_SYMBOL}`
-                    : tokenFmt(previewWithdraw(10n ** BigInt(SHARE_DECIMALS), vault.totalTokens, vault.totalShares))}
-                </dd>
-              </div>
-              <div>
-                <dt>Режим</dt>
-                <dd>
-                  {vault.inMarket ? (
-                    <span className="warn">Деньги в рынке</span>
-                  ) : vault.paused ? (
-                    <span className="warn">Депозиты на паузе</span>
-                  ) : (
-                    "Обычный"
-                  )}
-                </dd>
-              </div>
-              <div>
-                <dt>Мин. депозит (комиссия 1%)</dt>
-                <dd>{tokenFmt(vault.minDeposit)}</dd>
-              </div>
-              <div>
-                <dt>Комиссии CLMM (всего)</dt>
-                <dd>
-                  {tokenFmt(vault.totalFeesA)}
-                  {vault.totalFeesB > 0n ? ` + ${formatAmount(vault.totalFeesB, vault.decimals)} B` : ""}
-                </dd>
-              </div>
-            </dl>
-            <p className="muted small">
-              Пара для Raydium: {vault.pairSet ? "задана" : "не задана"} · Позиция в пуле:{" "}
-              {vault.positionOpen ? "открыта" : "нет"} · Комиссии на:{" "}
-              <a href={EXPLORER("address", vault.feeWallet.toBase58())} target="_blank" rel="noreferrer">
-                {short(vault.feeWallet.toBase58())}
-              </a>{" "}
-              · Админ:{" "}
-              <a href={EXPLORER("address", vault.admin.toBase58())} target="_blank" rel="noreferrer">
-                {short(vault.admin.toBase58())}
-              </a>{" "}
-              · Vault:{" "}
-              <a href={EXPLORER("address", vaultPda.toBase58())} target="_blank" rel="noreferrer">
-                {short(vaultPda.toBase58())}
-              </a>
-            </p>
-          </>
-        )}
-      </section>
+      {tab === "vote" && vault && (
+        <Governance
+          wallet={wallet}
+          vault={vault}
+          shares={user?.shares ?? 0n}
+          busy={busy}
+          run={run}
+          shareFmt={shareFmt}
+        />
+      )}
+      {tab === "gift" && vault && (
+        <Gifts
+          wallet={wallet}
+          vault={vault}
+          user={user}
+          busy={busy}
+          run={run}
+          shareFmt={shareFmt}
+          tokenFmt={tokenFmt}
+          incoming={incomingGift}
+          onIncomingDone={closeIncomingGift}
+        />
+      )}
+      {tab !== "vault" && vault === undefined && !loadError && <p className="muted">Загружаем…</p>}
+      {tab !== "vault" && vault === null && <p className="muted">Vault ещё не создан.</p>}
 
-      {isAdmin && vault && wallet && (
-        <section className="card">
-          <h2>Панель админа</h2>
-          <p className="hint">
-            Видна только кошельку админа ({short(vault.admin.toBase58())}). Обновление данных подключено через{" "}
-            <code>onAccountChange</code>.
-          </p>
-          <div className="admin-actions">
-            <button
-              disabled={busy || !vault.pairSet || vault.positionOpen}
-              onClick={() => run("Vault синхронизирован (sync_vault).", () => syncVault(wallet, vault.vaultTokenAccountB))}
-            >
-              {busy ? "Ждём подтверждения…" : "Синхронизировать vault (sync_vault)"}
-            </button>
-            <button
-              className="ghost"
-              disabled={busy}
-              onClick={() =>
-                run(
-                  vault.paused ? "Депозиты возобновлены." : "Депозиты приостановлены.",
-                  () => setPaused(wallet, !vault.paused)
-                )
-              }
-            >
-              {vault.paused ? "Возобновить депозиты" : "Приостановить депозиты"}
-            </button>
-          </div>
-          {!vault.pairSet && (
-            <p className="muted small">
-              <code>sync_vault</code> станет доступен после задания пары TOKEN_B (<code>add_pair_token</code>).
-            </p>
-          )}
-          {vault.pairSet && vault.positionOpen && (
-            <p className="muted small">
-              Сейчас открыта позиция в пуле — сначала закройте её (<code>close_position</code>).
-            </p>
-          )}
-        </section>
+      {/* hidden, а не удаление: введённые суммы не пропадают при переключении вкладок */}
+      <div hidden={tab !== "vault"}>
+      {!wallet && (
+        <ol className="steps">
+          <li>
+            <h2>Внесите токены</h2>
+            <p>Комиссия 1%, минимум {vault ? tokenFmt(vault.minDeposit) : `1 ${TOKEN_SYMBOL}`}.</p>
+          </li>
+          <li>
+            <h2>Получите shares</h2>
+            <p>Это ваша доля в сейфе. Ею можно голосовать, а часть подарить по ссылке.</p>
+          </li>
+          <li>
+            <h2>Заберите своё</h2>
+            <p>Сдайте shares и получите токены по текущей цене доли.</p>
+          </li>
+        </ol>
       )}
 
-      {vault && (
+      <div className={wallet ? "layout" : undefined}>
+      <div>
+      {vault && wallet && (
         <section className="card">
           <h2>Мой счёт</h2>
-          {!wallet && <p className="muted">Подключите кошелёк, чтобы вносить и выводить токены.</p>}
           {wallet && !user && <p className="muted">Загружаем…</p>}
           {wallet && user && (
             <>
@@ -481,10 +491,136 @@ export default function App() {
         </section>
       )}
 
-      <footer className="muted small">
-        Обновления в реальном времени через <code>onAccountChange</code>. Swap и позицию Raydium выполняет админ
-        скриптами и тестами; <code>sync_vault</code> и пауза доступны в панели админа.
+      </div>
+      <div>
+      <section className="card">
+        <h2>О сейфе</h2>
+        {vault === undefined && <p className="muted">Загружаем…</p>}
+        {vault === null && (
+          <p>
+            Vault для токена <code>{short(TOKEN_MINT.toBase58())}</code> ещё не создан. Админ: в корне проекта
+            выполните <code>yarn setup-demo</code>.
+          </p>
+        )}
+        {vault && (
+          <>
+            <dl className="stats">
+              <div>
+                <dt>Выпущено shares</dt>
+                <dd>{shareFmt(vault.totalShares)}</dd>
+              </div>
+              <div>
+                <dt>Режим</dt>
+                <dd>
+                  {vault.inMarket ? (
+                    <span className="warn">Деньги в рынке</span>
+                  ) : vault.paused ? (
+                    <span className="warn">Депозиты на паузе</span>
+                  ) : (
+                    "Обычный"
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>Мин. депозит (комиссия 1%)</dt>
+                <dd>{tokenFmt(vault.minDeposit)}</dd>
+              </div>
+              <div>
+                <dt>Комиссии CLMM (всего)</dt>
+                <dd>
+                  {tokenFmt(vault.totalFeesA)}
+                  {vault.totalFeesB > 0n ? ` + ${formatAmount(vault.totalFeesB, vault.decimals)} B` : ""}
+                </dd>
+              </div>
+            </dl>
+            <dl className="facts">
+              <div>
+                <dt>Пара для Raydium</dt>
+                <dd>{vault.pairSet ? "Задана" : "Не задана"}</dd>
+              </div>
+              <div>
+                <dt>Позиция в пуле</dt>
+                <dd>{vault.positionOpen ? "Открыта" : "Нет"}</dd>
+              </div>
+              {(
+                [
+                  ["Адрес vault", vaultPda],
+                  ["Админ", vault.admin],
+                  ["Кошелёк комиссий", vault.feeWallet],
+                ] as const
+              ).map(([name, key]) => (
+                <div key={name}>
+                  <dt>{name}</dt>
+                  <dd>
+                    <a href={EXPLORER("address", key.toBase58())} target="_blank" rel="noreferrer">
+                      {short(key.toBase58())}
+                    </a>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </>
+        )}
+      </section>
+
+      {isAdmin && vault && wallet && (
+        <section className="card">
+          <h2>Панель админа</h2>
+          <p className="hint">
+            Видна только кошельку админа.
+          </p>
+          <div className="admin-actions">
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(
+                  vault.paused ? "Депозиты возобновлены." : "Депозиты приостановлены.",
+                  () => setPaused(wallet, !vault.paused)
+                )
+              }
+            >
+              {vault.paused ? "Возобновить депозиты" : "Приостановить депозиты"}
+            </button>
+            <button
+              className="ghost"
+              disabled={busy || !vault.pairSet || vault.positionOpen}
+              onClick={() => run("Vault синхронизирован (sync_vault).", () => syncVault(wallet, vault.vaultTokenAccountB))}
+            >
+              {busy ? "Ждём подтверждения…" : "Синхронизировать vault (sync_vault)"}
+            </button>
+          </div>
+          {!vault.pairSet && (
+            <p className="muted small">
+              Синхронизация нужна после работы с Raydium. Она включится, когда к vault подключат второй токен (
+              <code>add_pair_token</code>).
+            </p>
+          )}
+          {vault.pairSet && vault.positionOpen && (
+            <p className="muted small">
+              Сейчас открыта позиция в пуле — сначала закройте её (<code>close_position</code>).
+            </p>
+          )}
+        </section>
+      )}
+      </div>
+      </div>
+      </div>
+      </main>
+
+      <footer className="site-footer">
+        <div>
+          <strong>Simple Vault</strong>
+          <p>Учебный проект в тестовой сети devnet. Токены здесь ничего не стоят.</p>
+        </div>
+        <nav aria-label="Ссылки проекта">
+          <a href={EXPLORER("address", PROGRAM_ID.toBase58())} target="_blank" rel="noreferrer">
+            Программа в Explorer
+          </a>
+          <a href="https://github.com/Sabozzz/16week" target="_blank" rel="noreferrer">
+            Код на GitHub
+          </a>
+        </nav>
       </footer>
-    </div>
+    </>
   );
 }
